@@ -1,0 +1,36 @@
+# Daily: collect new press releases from every registry site, stream them to the Hugging Face dataset in batches of
+# 500, commit the incremental state (state/) back to this repo. Also continues the per-site backfill (--budget caps
+# new items per site per run, so a long history fills in over several runs).
+# Secret: HF_TOKEN (write access to the dataset). Fetch failures (including bot walls, which are common from cloud IPs)
+# are written to the dataset's fetch_errors/ table, never skipped silently.
+name: Update press releases
+on:
+  workflow_dispatch:
+    inputs:
+      budget:
+        description: "Max new items per site this run"
+        default: "150"
+      only:
+        description: "Space-separated site_ids (blank = all)"
+        required: false
+  schedule:
+    - cron: "17 9 * * *"
+concurrency: { group: update, cancel-in-progress: false }
+permissions: { contents: write }
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[test]"
+      - run: python checks/run_checks.py && pytest -q
+      - name: Crawl
+        env: { HF_TOKEN: "${{ secrets.HF_TOKEN }}" }
+        run: congress-press crawl --budget "${{ inputs.budget || 150 }}" ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
+      - name: Commit state
+        run: |
+          git config user.name "press-releases-bot"; git config user.email "noreply@users.noreply.github.com"
+          git add state; git diff --cached --quiet || git commit -m "state: $(date -u +%F)"; git pull --rebase; git push
