@@ -119,6 +119,10 @@ def save_seen(site_id, seen):
     (STATE / "seen" / f"{site_id}.txt").write_text("\n".join(sorted(seen)) + "\n")
 
 
+GLOBAL_SEEN: set = set()  # hashes of every URL already collected by ANY site (committees republish member releases)
+_gl = threading.Lock()
+
+
 def crawl_site(reg, st, sink, budget, max_pages, today):
     sid = reg["site_id"]
     seen = load_seen(sid)
@@ -146,6 +150,9 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
                 k = h12(ex.canonical_url(i["url"]))
                 if k in seen or k in in_run:
                     continue
+                if k in GLOBAL_SEEN:  # collected under another site_id: keep one row, count the drop
+                    stats["dup_other_site"] = stats.get("dup_other_site", 0) + 1
+                    continue
                 in_run.add(k); fresh.append((k, i))
             if not fresh:
                 if phase == "head":
@@ -167,6 +174,11 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
                     stats["errors"] += 1; sink.err(sid, "article_no_date", i["url"], "no date found"); continue
                 if art["date"] > today:
                     stats["errors"] += 1; sink.err(sid, "article_future_date", i["url"], art["date"]); continue
+                with _gl:
+                    if k in GLOBAL_SEEN:  # another site's thread stored it while we fetched
+                        stats["dup_other_site"] = stats.get("dup_other_site", 0) + 1
+                        continue
+                    GLOBAL_SEEN.add(k)
                 seen.add(k); stats["new"] += 1
                 stats["earliest"] = min(filter(None, [stats["earliest"], art["date"]]))
                 stats["newest"] = max(filter(None, [stats["newest"], art["date"]]))
@@ -208,6 +220,8 @@ def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None,
         reg = reg[:limit]
     tag = tag or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
     state = load_state()
+    for p in (STATE / "seen").glob("*.txt") if (STATE / "seen").exists() else []:
+        GLOBAL_SEEN.update(p.read_text().split())
     sink = Sink(upload, tag)
     today = date.today().isoformat()
     summary = {}
@@ -222,7 +236,8 @@ def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None,
     sink.close()
     STATE.mkdir(exist_ok=True)
     (STATE / "sites.json").write_text(json.dumps(state, indent=1, sort_keys=True))
-    run_sum = dict(tag=tag, at=now(), sites_attempted=len(reg), rows_uploaded=sink.uploaded_rows, error_rows=sink.uploaded_errs,
+    dups = sum(s.get("dup_other_site", 0) for s in summary.values())
+    run_sum = dict(dup_url_dropped_already_held_by_other_site=dups, tag=tag, at=now(), sites_attempted=len(reg), rows_uploaded=sink.uploaded_rows, error_rows=sink.uploaded_errs,
                    new_items=sum(s["new"] for s in summary.values()), uploaded=upload)
     (STATE / "last_run.json").write_text(json.dumps(run_sum, indent=1))
     print(json.dumps(run_sum))

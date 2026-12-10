@@ -28,3 +28,26 @@ def test_article_entities_and_title_cut():
 
 def test_canonical_dedupe_variants():
     assert ex.canonical_url("http://www.x.house.gov/a/") == ex.canonical_url("https://x.house.gov/a?utm_medium=e#f")
+
+
+def test_title_not_site_name_or_sidebar_form():
+    h = """<html><head><title>Press Release | Congressman Rob Doe</title><meta property="og:title" content="Doe Leads Fight Against Cuts to Family Assistance"></head><body>
+    <main><h1>Congressman Rob Doe</h1><aside><h2>Join My Email List</h2></aside><h2>Doe Leads Fight Against Cuts to Family Assistance</h2>
+    <p>""" + "Text of the release goes here and continues for a while. " * 8 + """</p></main></body></html>"""
+    a = ex.parse_article(h, "https://x.house.gov/a", "Doe Leads Fight Against Cuts to Family Assistance WASHINGTON - Today Rep. Doe said that the ...", None)
+    assert a["title"] == "Doe Leads Fight Against Cuts to Family Assistance"
+
+
+def test_listing_title_taken_from_heading_not_teaser():
+    h = """<body><div><p>Dec 8, 2026</p><a href="/news/a-long-slug-for-the-first-item"><h3>Senator Roe Announces New Border Funding Bill</h3><p>WASHINGTON - Today Sen. Roe ...</p></a></div>
+    <div><p>Dec 7, 2026</p><a href="/news/a-long-slug-for-second-item"><h3>Senator Roe Statement on the Budget Resolution</h3></a></div>
+    <div><p>Dec 6, 2026</p><a href="/news/a-long-slug-for-third-item"><h3>Senator Roe Visits Rural Hospital in County</h3></a></div></body>"""
+    its = ex.listing_items(h, "https://roe.senate.gov/news")
+    assert [i["title"] for i in its][0] == "Senator Roe Announces New Border Funding Bill"
+
+
+def test_title_slug_scoring_with_trailing_slash_url():
+    h = """<html><head><meta property="og:title" content="Kennedy Announces Funding for Disaster Recovery - U.S. Senator John Kennedy"></head><body><main>
+    <h1>Kennedy Announces Funding for Disaster Recovery</h1><h2>Read The Latest Updates</h2><p>""" + "Body text of the release. " * 12 + """</p></main></body></html>"""
+    a = ex.parse_article(h, "https://k.senate.gov/2026/12/08/kennedy-announces-funding-for-disaster-recovery/", "Read The Latest Updates", None)
+    assert a["title"] == "Kennedy Announces Funding for Disaster Recovery"

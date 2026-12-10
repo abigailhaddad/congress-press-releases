@@ -69,7 +69,7 @@ class Acc:
     def __init__(self):
         self.n = 0; self.urls = Counter(); self.per_site = Counter(); self.problems = defaultdict(list)
         self.site_meta = defaultdict(set); self.min_d = "9999"; self.max_d = "0000"; self.shards = 0
-        self.per_template = Counter(); self.hashes = defaultdict(set)
+        self.per_template = Counter(); self.hashes = defaultdict(set); self.site_titles = Counter()
 
 
 ENT = re.compile(r"&(?:amp|rsquo|lsquo|ldquo|rdquo|nbsp|quot|#\d{2,5}|#x[0-9a-f]{2,4});", re.I)
@@ -80,7 +80,10 @@ def scan_table(t, acc, reg, today):
     for r in t.to_pylist():
         acc.n += 1
         u = r["url"]; acc.urls[u] += 1; acc.per_site[r["site_id"]] += 1; acc.hashes[r["site_id"]].add(crawl.h12(u))
-        acc.per_template[r["template"]] += 1
+        acc.per_template[r["template"]] += 1; acc.site_titles[(r["site_id"], r["title"].strip().lower())] += 1
+        if len((r["title"] or "").split()) < 3: acc.problems["title_under_3_words"].append(u)
+        if r["body"].lstrip()[:40].lower().startswith(("skip to", "modal search", "menu", "home /")): acc.problems["body_starts_with_menu_chrome"].append(u)
+        if re.search(r"(?:^|\n)(?:Print|Email|Share|Tweet|Previous Article|Next Article)\s*$", r["body"]): acc.problems["body_ends_with_share_chrome"].append(u)
         P = acc.problems
         if not r["body"] or len(r["body"].strip()) < 50 or r["body_chars"] != len(r["body"]):
             P["empty_or_inconsistent_body"].append(u)
@@ -122,6 +125,10 @@ def data_checks(reg, n_seen, shards):
         check(f"data: {k} == 0", not acc.problems[k], f"{len(acc.problems[k])} e.g. {acc.problems[k][:2]}")
     if acc.problems["date_before_1995"]:
         warn("data: dates before 1995", f"{len(acc.problems['date_before_1995'])} e.g. {acc.problems['date_before_1995'][:2]}")
+    rep = [(k, c) for k, c in acc.site_titles.items() if c >= 3]
+    check("data: no title repeated 3+ times within one site (site-name / nav-label titles)", not rep, f"{rep[:3]}")
+    for k in ("title_under_3_words", "body_starts_with_menu_chrome", "body_ends_with_share_chrome"):
+        check(f"data: {k} == 0", not acc.problems[k], f"{len(acc.problems[k])} e.g. {acc.problems[k][:2]}")
     dups = [u for u, c in acc.urls.items() if c > 1]
     check("data: canonical url unique across all shards", not dups, f"{len(dups)} duplicated e.g. {dups[:2]}")
     check("data: each site_id carries exactly one name+chamber", all(len(v) == 1 for v in acc.site_meta.values()))

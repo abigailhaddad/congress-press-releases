@@ -25,6 +25,10 @@ def norm(s):
     return plain(s)
 
 
+def squash(s):
+    return re.sub(r"\s+", "", s)
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--data", required=True); ap.add_argument("--n", type=int, default=40); ap.add_argument("--seed", type=int, default=7)
     a = ap.parse_args()
@@ -52,15 +56,15 @@ def main():
         if res.ok:
             live = plain(res.text)
             nt = norm(r["title"])
-            rec["title_found_on_live_page"] = nt in live
+            rec["title_found_on_live_page"] = squash(nt) in squash(live)
             d = r["date"]; y, m, dd = d.split("-")
             from datetime import date as D
             dt = D(int(y), int(m), int(dd))
-            cands = {d, f"{dt.strftime('%B')} {dt.day}, {y}", f"{dt.strftime('%b')} {dt.day}, {y}", f"{dt.strftime('%b')}. {dt.day}, {y}", f"{m}.{dd}.{y[2:]}", f"{m}/{dd}/{y}", f"{dt.month}/{dt.day}/{y}", f"{m}.{dd}.{y}", f"{dt.strftime('%A')}, {dt.strftime('%B')} {dt.day}, {y}"}
+            cands = {d, f"{dt.strftime('%B')} {dt.day}, {y}", f"{dt.strftime('%b')} {dt.day}, {y}", f"{dt.strftime('%b')}. {dt.day}, {y}", f"{m}.{dd}.{y[2:]}", f"{m}/{dd}/{y}", f"{dt.month}/{dt.day}/{y}", f"{m}.{dd}.{y}", f"{dt.strftime('%b')} {dd} {y}", f"{dt.strftime('%B')} {dd}, {y}", f"{dt.strftime('%A')}, {dt.strftime('%B')} {dt.day}, {y}"}
             rec["date_found_on_live_page"] = any(c in live or c in res.text for c in cands)
             ob = norm(r["body"])
-            rec["body_start_found"] = ob[:120] in live
-            rec["body_end_found"] = ob[-120:] in live
+            rec["body_start_found"] = squash(ob[:120]) in squash(live)
+            rec["body_end_found"] = squash(ob[-120:]) in squash(live)
             rec["live_text_chars"] = len(live)
         out.append(rec)
     (ROOT / "proof").mkdir(exist_ok=True)

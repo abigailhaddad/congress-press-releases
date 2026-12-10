@@ -133,7 +133,9 @@ def listing_items(h: str, base_url: str, listing_path_hint: str | None = None):
         u = urlsplit(url)
         if u.netloc.lower().removeprefix("www.") != base_host:
             continue
-        title = clean_text(a.get_text(" ", strip=True))
+        hd = a.find(["h1", "h2", "h3", "h4", "h5"])
+        title = clean_text((hd or a).get_text(" ", strip=True))
+        title = re.sub(r"\s*(\.\.\.|…)?\s*(continue reading|read more|read the full release|read full release)\s*[»>]*$", "", title, flags=re.I).strip()
         if len(title) < 15 or len(title.split()) < 3:
             continue
         if _in_chrome(a):
@@ -152,6 +154,8 @@ def listing_items(h: str, base_url: str, listing_path_hint: str | None = None):
             continue
         if re.search(r"documentquery\.aspx", u.path, re.I):
             continue
+        if re.match(r"/(about|issues|services|contact|help|offices?|biography|video|videos|photos?|multimedia|visit|jobs|internships?)(/|$)", u.path, re.I):
+            continue  # site sections, not releases
         key = canonical_url(url)
         blk = _block_for(a)
         dt = None
@@ -252,16 +256,68 @@ def _text_of(el):
     return clean_text(el.get_text(""))
 
 
+_DATE_PREFIX = re.compile(r"^(?:\d{1,2}[./]\d{1,2}[./]\d{2,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}(?:,? \d{4})?)\s+(?=\S)")
+_TRAIL = re.compile(r"^(print|email|e-mail|share|tweet|post|share on [a-z]+|facebook|twitter|x|linkedin|previous|previous article|next|next article|"
+                    r"website-search|text only|text size|text color|back to top|return to top|back to news|« back|print this page|share this)$", re.I)
+
+
+_BAD_TITLE = re.compile(r"^(join my email list|press releases?|news|newsroom|menu|home|search|media center|latest news|news releases?)$", re.I)
+
+
+def _headline_like(s):
+    return 15 <= len(s) <= 250 and len(s.split()) >= 3 and not re.search(r"(\.\.\.|…|continue reading)\s*$", s, re.I) and not _BAD_TITLE.match(s)
+
+
+def _pick_title(s, meta, listing_title, body_text, url=None):
+    """Headline = a candidate that is headline-shaped AND appears in the article's own text. Order: the listing anchor (what the
+    site calls the item), og:title/twitter:title/<title> without the ' | Site' suffix, then each h1/h2. h1 alone is not trusted:
+    it is often the site name ('Congressman X') or a sidebar form ('Join My Email List')."""
+    cands = [_strip_date_prefix(clean_text(listing_title or ""))]
+    for n in ("og:title", "twitter:title"):
+        v = meta(n)
+        if v:
+            cands.append(clean_text(v))
+    if s.title and s.title.string:
+        cands.append(clean_text(s.title.string))
+    cands += [clean_text(h.get_text(" ", strip=True)) for h in s.select("h1, h2")[:6]]
+    expanded = []
+    for c in cands:
+        expanded.append(c)
+        parts = re.split(r"\s+[|»–—-]\s+", c)
+        if len(parts) > 1:
+            expanded.append(parts[0].strip())  # headline | site
+    flat = re.sub(r"\s+", " ", body_text)
+    ok = [c for c in expanded if _headline_like(c)]
+    inbody = [c for c in ok if re.sub(r"\s+", " ", c) in flat] or ok
+    slug = set(w for w in re.split(r"[^a-z0-9]+", urlsplit(url or "").path.lower().rstrip("/").rsplit("/", 1)[-1]) if len(w) >= 3)
+    if len(slug) >= 3 and ok:
+        # headline words appear in the URL slug; site names and nav labels ("Read The Latest Updates") do not
+        def score(c):
+            ws = set(w for w in re.split(r"[^a-z0-9]+", c.lower()) if len(w) >= 3)
+            return len(ws & slug) / max(len(slug), 1)
+        best = max(ok, key=lambda c: (round(score(c), 2), -len(c), c in inbody))  # ties: the shorter one (no ' - Site' suffix or date prefix)
+        if score(best) >= 0.5:
+            return best
+    return inbody[0] if inbody else (cands[0] if cands and cands[0] else "")
+
+
+def _strip_date_prefix(s):
+    m = _DATE_PREFIX.match(s)
+    return s[m.end():] if m and len(s) - m.end() >= 15 else s
+
+
+def _strip_trailing_chrome(body):
+    lines = body.split("\n")
+    while lines and (not lines[-1].strip() or _TRAIL.match(lines[-1].strip())):
+        lines.pop()
+    return "\n".join(lines).strip()
+
+
 def parse_article(h: str, url: str, listing_title=None, listing_date=None):
     s = soup(h)
     meta = lambda *names: next((m["content"].strip() for n in names for m in s.find_all("meta", attrs={"property": n}) + s.find_all("meta", attrs={"name": n}) if m.get("content")), None)
-    title = meta("og:title", "twitter:title")
-    h1 = s.find("h1")
-    if h1 and len(h1.get_text(strip=True)) > 10:
-        title = h1.get_text(" ", strip=True)
-    title = clean_text(title or (s.title.string if s.title else "") or listing_title or "")
-    if listing_title and len(clean_text(listing_title)) >= 15 and (not title or title.lower().startswith(("press release", "news"))):
-        title = clean_text(listing_title)
+    body_pre = _text_of(soup(str(s.select_one("main") or s.body or s)))
+    title = _pick_title(s, meta, listing_title, body_pre, url)
     d, d_src = None, None
     for n in ("article:published_time", "og:article:published_time", "datePublished", "date", "DC.date", "pubdate"):
         v = meta(n)
@@ -290,6 +346,7 @@ def parse_article(h: str, url: str, listing_title=None, listing_date=None):
         i = body[:2500].find(title)
         if i >= 0 and len(body) - (i + len(title)) >= 100:
             body = body[i + len(title):].strip()
+    body = _strip_trailing_chrome(body)
     if not d:
         head_txt = body[:600]
         if parse_date(head_txt):
