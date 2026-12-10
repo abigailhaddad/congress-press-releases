@@ -187,7 +187,8 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
                               member_or_committee=reg["name"], listing_url=reg["listing_url"], fetched_at=now(), **meta))
             url = ex.next_page_url(r.text, r.final_url, 0)
             if url is None:
-                return None, "end_of_listing"
+                # no pager on the very first page read = a script-driven list or an unrecognised pager, not a short archive
+                return None, "no_pager_link_on_first_page" if pages == 1 and start_url == reg["listing_url"] else "end_of_listing"
         return url, "max_pages" if url else "end_of_listing"
 
     # Phase 1 reads the head of the listing; phase 2 resumes the backfill cursor. A first run is all phase 2 from page 1.
@@ -199,6 +200,8 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
             cursor, done = nxt, why == "end_of_listing"
         else:
             _, why = walk(reg["listing_url"], "head")
+            if why in ("caught_up", "end_of_listing") and not cursor and not done:
+                cursor = reg["listing_url"]  # cursor lost (state rebuilt from the dataset): backfill from page 1, skipping known pages
             if why in ("caught_up", "end_of_listing") and cursor and not done:
                 nxt, why = walk(cursor, "backfill")
                 cursor, done = nxt, why == "end_of_listing"
@@ -228,7 +231,10 @@ def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None,
 
     def one(r):
         ns, stats = crawl_site(r, state.get(r["site_id"], {}), sink, budget, max_pages, today)
-        state[r["site_id"]] = ns; summary[r["site_id"]] = stats
+        with _gl:
+            state[r["site_id"]] = ns; summary[r["site_id"]] = stats
+            STATE.mkdir(exist_ok=True)
+            (STATE / "sites.json").write_text(json.dumps(state, indent=1, sort_keys=True))  # checkpoint: survives a killed run
         print(f"{r['site_id']:12s} new={stats['new']:4d} err={stats['errors']:3d} {stats['stop_reason']}", flush=True)
 
     with ThreadPoolExecutor(workers) as pool:
@@ -242,3 +248,33 @@ def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None,
     (STATE / "last_run.json").write_text(json.dumps(run_sum, indent=1))
     print(json.dumps(run_sum))
     return run_sum
+
+
+def rebuild_state():
+    """Make state/ agree with what is actually on Hugging Face: seen hashes = url hashes of stored rows, per site. Run after an
+    interrupted run, so rows that were fetched but never uploaded are fetched again and nothing is double-counted."""
+    import tempfile
+    from collections import defaultdict
+    from huggingface_hub import HfApi, hf_hub_download
+    files = [f for f in HfApi().list_repo_files(REPO_ID, repo_type="dataset") if f.startswith("data/") and f.endswith(".parquet")]
+    hs, dates = defaultdict(set), {}
+    for f in files:
+        p = hf_hub_download(REPO_ID, f, repo_type="dataset", cache_dir=tempfile.gettempdir() + "/cpr_hf")
+        for r in pq.read_table(p, columns=["url", "site_id", "date"]).to_pylist():
+            hs[r["site_id"]].add(h12(r["url"]))
+            lo, hi = dates.get(r["site_id"], ("9999", "0")); dates[r["site_id"]] = (min(lo, r["date"]), max(hi, r["date"]))
+        Path(p).resolve().unlink(missing_ok=True)
+    state = load_state()
+    (STATE / "seen").mkdir(parents=True, exist_ok=True)
+    for p in (STATE / "seen").glob("*.txt"):
+        if p.stem not in hs:
+            p.unlink()
+    for sid, s in hs.items():
+        save_seen(sid, s)
+        st = state.setdefault(sid, {})
+        st.update(items_total=len(s), earliest=dates[sid][0], newest=dates[sid][1])
+    for sid in list(state):
+        if sid not in hs:
+            del state[sid]
+    (STATE / "sites.json").write_text(json.dumps(state, indent=1, sort_keys=True))
+    print(f"rebuilt state from {len(files)} shards: {sum(len(v) for v in hs.values())} rows, {len(hs)} sites")
