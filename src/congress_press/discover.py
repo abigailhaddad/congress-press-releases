@@ -177,3 +177,46 @@ def main(out_path=None, workers=8, limit=None, only=None, resume=True):
     ok = sum(r["status"] == "ok" for r in res)
     print(f"{ok} ok of {len(res)}")
     return res
+
+
+def reprobe(workers=6):
+    """Monthly: re-probe failed sites, re-check every ok site's stored listing (still >=3 items, same template), re-discover those
+    that broke, and write registry/changes/<date>.md. The registry stays one CSV."""
+    root = Path(__file__).resolve().parents[2]
+    path = root / "registry" / "sites.csv"
+    old = {r["site_id"]: r for r in csv.DictReader(open(path))}
+    roster_now = {r["site_id"]: r for r in roster()}
+    lock = __import__("threading").Lock()
+
+    def check_ok(r):
+        res = http.get(r["listing_url"], timeout=25, retries=1)
+        items = ex.listing_items(res.text, res.final_url) if res.ok else []
+        return r["site_id"], (len([i for i in items if i["date"]]) >= 3 or len(items) >= 5) and ex.detect_template(res.text) == r["template"], (res.blocked_by or res.error or res.status)
+
+    ok_rows = [r for r in old.values() if r["status"] == "ok" and r["site_id"] in roster_now]
+    with ThreadPoolExecutor(workers) as pool:
+        verdicts = list(pool.map(check_ok, ok_rows))
+    broken = {sid for sid, good, _ in verdicts if not good}
+    todo = [roster_now[s] for s in roster_now if s in broken or s not in old or old[s]["status"] != "ok"]
+    with ThreadPoolExecutor(workers) as pool:
+        redone = {o["site_id"]: o for o in pool.map(discover_one, todo)}
+    new = {}
+    for sid, r in roster_now.items():
+        new[sid] = redone.get(sid) or old.get(sid)
+    with open(path, "w", newline="") as f:
+        w = csv.DictWriter(f, FIELDS, extrasaction="ignore"); w.writeheader(); w.writerows(new.values())
+    lines = [f"# Registry changes {datetime.now(timezone.utc).date()}", "",
+             f"Sites re-probed: {len(todo)} (previously failed: {sum(1 for r in old.values() if r['status'] != 'ok')}; stored listing broke or template changed: {len(broken)}; not in registry before: {len([s for s in roster_now if s not in old])}).", ""]
+    def sect(title, rows):
+        lines.extend([f"## {title} ({len(rows)})", ""] + [f"- {x}" for x in rows] + [""])
+    sect("Newly working", [f"{s} {new[s]['name']}: {new[s]['listing_url']}" for s in new if s in old and old[s]["status"] != "ok" and new[s]["status"] == "ok"])
+    sect("Newly failed", [f"{s} {new[s]['name']}: {new[s]['failure_reason']} (was {old[s]['listing_url']})" for s in new if s in old and old[s]["status"] == "ok" and new[s]["status"] != "ok"])
+    sect("Listing URL changed", [f"{s} {new[s]['name']}: {old[s]['listing_url']} -> {new[s]['listing_url']}" for s in new if s in old and old[s]["status"] == "ok" == new[s]["status"] and old[s]["listing_url"] != new[s]["listing_url"]])
+    sect("Template changed", [f"{s} {new[s]['name']}: {old[s]['template']} -> {new[s]['template']}" for s in new if s in old and old[s]["template"] != new[s]["template"] and new[s]["status"] == "ok"])
+    sect("Still failing", [f"{s} {new[s]['name']}: {new[s]['failure_reason']}" for s in new if new[s]["status"] != "ok"])
+    sect("Added to roster", [f"{s} {new[s]['name']}" for s in new if s not in old])
+    sect("Dropped from roster (removed from the registry; earlier rows stay in the dataset)", [f"{s} {old[s]['name']}" for s in old if s not in roster_now])
+    (root / "registry" / "changes").mkdir(exist_ok=True)
+    out = root / "registry" / "changes" / f"{datetime.now(timezone.utc).date()}.md"
+    out.write_text("\n".join(lines))
+    print("wrote", out)

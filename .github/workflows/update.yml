@@ -27,6 +27,8 @@ jobs:
         with: { python-version: "3.12", cache: pip }
       - run: pip install -e ".[test]"
       - run: python checks/run_checks.py && pytest -q
+      - name: Make state agree with the dataset (public read)
+        run: congress-press rebuild-state
       - name: Crawl
         env: { HF_TOKEN: "${{ secrets.HF_TOKEN }}" }
         run: congress-press crawl --budget "${{ inputs.budget || 150 }}" ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
