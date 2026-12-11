@@ -10,13 +10,16 @@ on:
       budget:
         description: "Max new items per site this run"
         default: "150"
+      chain:
+        description: "Chain position (set by the workflow itself; leave 0)"
+        default: "0"
       only:
         description: "Space-separated site_ids (blank = all)"
         required: false
   schedule:
     - cron: "17 9 * * *"
 concurrency: { group: update, cancel-in-progress: false }
-permissions: { contents: write }
+permissions: { contents: write, actions: write }
 jobs:
   crawl:
     runs-on: ubuntu-latest
@@ -37,3 +40,15 @@ jobs:
         run: |
           git config user.name "press-releases-bot"; git config user.email "noreply@users.noreply.github.com"
           git add state; git diff --cached --quiet || git commit -m "state: $(date -u +%F)"; git pull --rebase; git push
+      - name: Chain the next run if work remains
+        if: success() && !inputs.only
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          # Starts a fresh run (new 340-minute window) when this one stopped on its budget/deadline or left sites unstarted.
+          # Hard cap of 8 links per chain so a bug can never loop. State was committed above, so the next run resumes from it.
+          more=$(python -c "import json; print(json.load(open('state/last_run.json')).get('more_to_do', False))")
+          n="${{ inputs.chain || 0 }}"
+          echo "more_to_do=$more chain=$n"
+          if [ "$more" = "True" ] && [ "$n" -lt 8 ]; then
+            gh workflow run update.yml -f chain=$((n+1)) -f budget="${{ inputs.budget || 150 }}"
+          fi

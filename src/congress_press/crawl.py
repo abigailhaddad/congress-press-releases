@@ -263,7 +263,9 @@ def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None,
     (STATE / "sites.json").write_text(json.dumps(state, indent=1, sort_keys=True))
     dups = sum(s.get("dup_other_site", 0) for s in summary.values())
     run_sum = dict(dup_url_dropped_already_held_by_other_site=dups, tag=tag, at=now(), sites_attempted=len(reg), rows_uploaded=sink.uploaded_rows, error_rows=sink.uploaded_errs,
-                   new_items=sum(s["new"] for s in summary.values()), uploaded=upload)
+                   new_items=sum(s["new"] for s in summary.values()), uploaded=upload,
+                   sites_not_started=len(reg) - len(summary),
+                   more_to_do=len(reg) > len(summary) or any(s["stop_reason"] in ("budget", "deadline") for s in summary.values()))  # drives the self-chaining workflow
     (STATE / "last_run.json").write_text(json.dumps(run_sum, indent=1))
     print(json.dumps(run_sum))
     return run_sum
