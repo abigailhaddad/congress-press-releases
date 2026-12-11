@@ -10,12 +10,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
 import requests
-from . import http, extract as ex
+from . import http, extract as ex, registry as reg
 
 LEG = "https://unitedstates.github.io/congress-legislators/legislators-current.json"
 COM = "https://unitedstates.github.io/congress-legislators/committees-current.json"
-FIELDS = ["site_id", "kind", "name", "chamber", "party", "state", "district", "side", "homepage", "listing_url", "template",
-          "scope", "status", "failure_reason", "first_page_items", "probed_at"]
+FIELDS = reg.FIELDS
 
 PATHS = ["/media/press-releases", "/news/press-releases", "/press-releases", "/media-center/press-releases",
          "/newsroom/press-releases", "/public/index.cfm/press-releases", "/news/releases", "/news/news-releases",
@@ -171,12 +170,34 @@ def main(out_path=None, workers=8, limit=None, only=None, resume=True):
         list(pool.map(one, todo))
     order = {r["site_id"]: i for i, r in enumerate(rows)}
     res = sorted((r for r in results.values() if r["site_id"] in order), key=lambda r: order[r["site_id"]])
-    with open(out_path, "w", newline="") as f:
-        w = csv.DictWriter(f, FIELDS, extrasaction="ignore"); w.writeheader(); w.writerows(res)
+    if only or limit:  # partial run: update those rows, leave every other row as it was
+        res = [results.get(sid, r) if sid in order else r for sid, r in prev.items()] + [r for r in res if r["site_id"] not in prev]
+    else:  # full rebuild: rows no longer in the roster are kept, marked departed, never dropped
+        today = datetime.now(timezone.utc).date().isoformat()
+        res += [dict(r, active="false", departed_date=r.get("departed_date") or today) for r in prev.values() if r["site_id"] not in order]
+    reg.write(res, out_path)
     Path(out_path + ".partial").unlink(missing_ok=True)
     ok = sum(r["status"] == "ok" for r in res)
     print(f"{ok} ok of {len(res)}")
     return res
+
+
+SILENT_RUNS = 14  # consecutive crawl runs (daily) with a readable listing and no new item
+
+
+def silent_sites(ok_rows, state, live_newest, n_runs=SILENT_RUNS):
+    """Active working sites whose crawl has collected nothing for n_runs runs while the listing page still loads.
+    'drift' = the live listing shows an item dated after the newest we hold (extraction or template likely broke);
+    'quiet' = nothing newer visible, possibly a genuinely quiet office. Sites with no run counter yet are skipped, not guessed."""
+    drift, quiet = [], []
+    for r in ok_rows:
+        st = state.get(r["site_id"]) or {}
+        runs = st.get("runs_since_new")
+        if runs is None or runs < n_runs or r["site_id"] not in live_newest:
+            continue
+        live = live_newest[r["site_id"]]
+        (drift if live and (not st.get("newest") or live > st["newest"]) else quiet).append((r, runs, st.get("newest"), live))
+    return drift, quiet
 
 
 def reprobe(workers=6):
@@ -184,16 +205,22 @@ def reprobe(workers=6):
     that broke, and write registry/changes/<date>.md. The registry stays one CSV."""
     root = Path(__file__).resolve().parents[2]
     path = root / "registry" / "sites.csv"
-    old = {r["site_id"]: r for r in csv.DictReader(open(path))}
+    old = {r["site_id"]: r for r in reg.read(path)}
     roster_now = {r["site_id"]: r for r in roster()}
-    lock = __import__("threading").Lock()
+    live_newest = {}
+    state_p = root / "state" / "sites.json"
+    state = json.loads(state_p.read_text()) if state_p.exists() else {}
+    today = datetime.now(timezone.utc).date().isoformat()
 
     def check_ok(r):
         res = http.get(r["listing_url"], timeout=25, retries=1)
         items = ex.listing_items(res.text, res.final_url) if res.ok else []
+        live_newest[r["site_id"]] = max([i["date"] for i in items if i["date"]], default=None) if res.ok else None
+        if not res.ok:
+            live_newest.pop(r["site_id"], None)  # unreadable listing is not "live": excluded from silent-site detection
         return r["site_id"], (len([i for i in items if i["date"]]) >= 3 or len(items) >= 5) and ex.detect_template(res.text) == r["template"], (res.blocked_by or res.error or res.status)
 
-    ok_rows = [r for r in old.values() if r["status"] == "ok" and r["site_id"] in roster_now]
+    ok_rows = [r for r in old.values() if r["status"] == "ok" and r["site_id"] in roster_now and reg.is_active(r)]
     with ThreadPoolExecutor(workers) as pool:
         verdicts = list(pool.map(check_ok, ok_rows))
     broken = {sid for sid, good, _ in verdicts if not good}
@@ -202,9 +229,15 @@ def reprobe(workers=6):
         redone = {o["site_id"]: o for o in pool.map(discover_one, todo)}
     new = {}
     for sid, r in roster_now.items():
-        new[sid] = redone.get(sid) or old.get(sid)
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, FIELDS, extrasaction="ignore"); w.writeheader(); w.writerows(new.values())
+        new[sid] = dict(redone.get(sid) or old.get(sid), active="true")
+        if sid in redone and sid in old:  # keep columns the probe does not produce
+            new[sid].update(feed_url=old[sid].get("feed_url", ""), feed_status=old[sid].get("feed_status", ""))
+    departed = {}
+    for sid, r in old.items():  # never delete: a site that left the roster keeps its row and history, marked inactive
+        if sid not in roster_now:
+            departed[sid] = dict(r, active="false", departed_date=r.get("departed_date") or today)
+    reg.write(list(new.values()) + list(departed.values()), path)
+    drift, quiet = silent_sites(ok_rows, state, live_newest)
     lines = [f"# Registry changes {datetime.now(timezone.utc).date()}", "",
              f"Sites re-probed: {len(todo)} (previously failed: {sum(1 for r in old.values() if r['status'] != 'ok')}; stored listing broke or template changed: {len(broken)}; not in registry before: {len([s for s in roster_now if s not in old])}).", ""]
     def sect(title, rows):
@@ -213,9 +246,13 @@ def reprobe(workers=6):
     sect("Newly failed", [f"{s} {new[s]['name']}: {new[s]['failure_reason']} (was {old[s]['listing_url']})" for s in new if s in old and old[s]["status"] == "ok" and new[s]["status"] != "ok"])
     sect("Listing URL changed", [f"{s} {new[s]['name']}: {old[s]['listing_url']} -> {new[s]['listing_url']}" for s in new if s in old and old[s]["status"] == "ok" == new[s]["status"] and old[s]["listing_url"] != new[s]["listing_url"]])
     sect("Template changed", [f"{s} {new[s]['name']}: {old[s]['template']} -> {new[s]['template']}" for s in new if s in old and old[s]["template"] != new[s]["template"] and new[s]["status"] == "ok"])
-    sect("Still failing", [f"{s} {new[s]['name']}: {new[s]['failure_reason']}" for s in new if new[s]["status"] != "ok"])
+    sect("Still failing (active sites)", [f"{s} {new[s]['name']}: {new[s]['failure_reason']}" for s in new if new[s]["status"] != "ok"])
+    sect(f"Silent, live listing shows newer items than collected (>= {SILENT_RUNS} runs without a new item; template drift suspected)",
+         [f"{r['site_id']} {r['name']}: {runs} runs, newest held {nh}, newest on listing {lv}, {r['listing_url']}" for r, runs, nh, lv in drift])
+    sect(f"Quiet, listing loads but nothing newer visible (>= {SILENT_RUNS} runs without a new item)",
+         [f"{r['site_id']} {r['name']}: {runs} runs, newest held {nh}, {r['listing_url']}" for r, runs, nh, lv in quiet])
     sect("Added to roster", [f"{s} {new[s]['name']}" for s in new if s not in old])
-    sect("Dropped from roster (removed from the registry; earlier rows stay in the dataset)", [f"{s} {old[s]['name']}" for s in old if s not in roster_now])
+    sect("Left the roster (marked active=false, row kept; not counted as failures)", [f"{s} {old[s]['name']}" for s in departed if reg.is_active(old[s])])
     (root / "registry" / "changes").mkdir(exist_ok=True)
     out = root / "registry" / "changes" / f"{datetime.now(timezone.utc).date()}.md"
     out.write_text("\n".join(lines))

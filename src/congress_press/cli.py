@@ -1,5 +1,5 @@
 import argparse, json
-from . import discover, crawl
+from . import discover, crawl, roster_diff, feeds
 
 
 def main(argv=None):
@@ -13,9 +13,19 @@ def main(argv=None):
     c.add_argument("--no-upload", action="store_true", help="write shards to cache/ instead of Hugging Face")
     c.add_argument("--limit", type=int)
     sub.add_parser("reprobe", help="monthly: re-probe failed + changed sites, write registry/changes/<date>.md")
+    r = sub.add_parser("roster-diff", help="weekly: compare the current roster to the registry (bioguide id), cross-check two official lists")
+    r.add_argument("--apply", action="store_true", help="update registry/sites.csv (departed -> active=false, new/changed sites added)")
+    r.add_argument("--probe", action="store_true", help="with --apply: probe added/changed/returned sites for a press-release listing")
+    r.add_argument("--issue", action="store_true", help="open or update the single GitHub issue (needs gh + GH_TOKEN)")
+    f = sub.add_parser("feeds", help="for walled sites, look for an RSS/Atom feed their own homepage advertises (public route only)")
+    f.add_argument("--only", nargs="*"); f.add_argument("--all-failed", action="store_true")
     sub.add_parser("rebuild-state", help="rewrite state/ from the rows stored on Hugging Face")
     a = ap.parse_args(argv)
-    if a.cmd == "reprobe":
+    if a.cmd == "roster-diff":
+        roster_diff.main(apply_changes=a.apply, probe=a.probe, issue=a.issue)
+    elif a.cmd == "feeds":
+        feeds.main(only=a.only, all_failed=a.all_failed)
+    elif a.cmd == "reprobe":
         discover.reprobe()
     elif a.cmd == "rebuild-state":
         crawl.rebuild_state()

@@ -210,13 +210,18 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
         why = f"exception:{type(e).__name__}"
     save_seen(sid, seen)
     stats["stop_reason"] = why
+    # silent-site bookkeeping: consecutive runs with a readable listing that yielded no new item (see discover.silent_sites)
+    failed_read = why.startswith(("listing_error", "exception"))
+    runs_since_new = 0 if stats["new"] > 0 else (st.get("runs_since_new") or 0) + (0 if failed_read else 1)
     new_state = dict(st, cursor=None if done else cursor, done=bool(done), earliest=stats["earliest"],
-                     newest=stats["newest"], items_total=len(seen), last_run=now(), last_stop_reason=why)
+                     newest=stats["newest"], items_total=len(seen), last_run=now(), last_stop_reason=why,
+                     runs_since_new=runs_since_new, last_new_at=now() if stats["new"] > 0 else st.get("last_new_at"))
     return new_state, stats
 
 
 def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None, limit=None):
-    reg = [r for r in csv.DictReader(open(ROOT / "registry" / "sites.csv")) if r["status"] == "ok"]
+    from .registry import is_active
+    reg = [r for r in csv.DictReader(open(ROOT / "registry" / "sites.csv")) if r["status"] == "ok" and is_active(r)]  # departed members are not crawled
     if only:
         reg = [r for r in reg if r["site_id"] in only]
     if limit:

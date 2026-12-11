@@ -37,7 +37,7 @@ def registry_checks():
     check("registry: not empty", len(rows) > 0, f"{len(rows)} rows")
     check("registry: site_id unique", len({r["site_id"] for r in rows}) == len(rows))
     ok = [r for r in rows if r["status"] == "ok"]
-    bad = [r for r in rows if r["status"] != "ok"]
+    bad = [r for r in rows if r["status"] != "ok"]  # includes departed members; reports count failures among active rows only
     check("registry: ok + failed == total", len(ok) + len(bad) == len(rows), f"{len(ok)} + {len(bad)} = {len(rows)}")
     check("registry: every failed site has a reason", all(r["failure_reason"] for r in bad))
     check("registry: every ok site has a listing_url on its own host", all(r["listing_url"] and fam(urlsplit(r["listing_url"]).netloc).split(".")[-2:] == fam(urlsplit(r["homepage"]).netloc).split(".")[-2:] for r in ok))
@@ -162,6 +162,26 @@ def unit_checks():
     check("url: canonical strips www/utm/slash/fragment", ex.canonical_url("http://WWW.Foo.house.gov/a/b/?utm_source=x#top") == "https://foo.house.gov/a/b")
 
 
+def roster_unit_checks():
+    """Run every offline test in tests/test_roster.py as a named check (roster diff, departed rows, cross-check, issue dedupe, silent sites, feeds)."""
+    sys.path.insert(0, str(ROOT))
+    from tests import test_roster
+    for n in sorted(dir(test_roster)):
+        if n.startswith("test_"):
+            try:
+                getattr(test_roster, n)(); check("roster: " + n[5:], True)
+            except Exception as e:
+                check("roster: " + n[5:], False, f"{type(e).__name__}: {e}")
+
+
+def registry_active_checks(reg):
+    rows = list(reg.values())
+    inactive = [r for r in rows if (r.get("active") or "").lower() == "false"]
+    check("registry: inactive rows carry a departed_date", all(r.get("departed_date") for r in inactive))
+    check("registry: active rows have no departed_date", all(not r.get("departed_date") for r in rows if r not in inactive))
+    check("registry: active is blank/true/false only", all((r.get("active") or "true").lower() in ("true", "false") for r in rows))
+
+
 def shards_local(d):
     for p in sorted(Path(d).glob("*.parquet")):
         yield pq.read_table(p)
@@ -181,7 +201,9 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--data"); ap.add_argument("--hf", action="store_true")
     a = ap.parse_args()
     unit_checks()
+    roster_unit_checks()
     reg = registry_checks()
+    registry_active_checks(reg)
     n_seen = state_checks(reg)
     if a.data or a.hf:
         data_checks(reg, n_seen, shards_local(a.data) if a.data else shards_hf())

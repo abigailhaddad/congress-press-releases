@@ -59,7 +59,7 @@ def robots_ok(url):
     return True if rp is None else rp.can_fetch(UA, url)
 
 
-def get(url, timeout=30, retries=2, check_robots=True) -> Result:
+def get(url, timeout=30, retries=2, check_robots=True, wait_out_wall=True) -> Result:
     host = urlsplit(url).netloc
     if check_robots and not robots_ok(url):
         return Result(url, blocked_by="robots_txt")
@@ -83,7 +83,10 @@ def get(url, timeout=30, retries=2, check_robots=True) -> Result:
         try:
             r = _s.get(url, timeout=timeout)
             w = _wall(r)
-            if w == "akamai_denied" and cooldowns < MAX_COOLDOWNS:
+            if w == "akamai_denied" and not wait_out_wall:
+                with _lock:
+                    _cool_until[fam] = max(_cool_until.get(fam, 0), time.time() + COOLDOWN)
+            elif w == "akamai_denied" and cooldowns < MAX_COOLDOWNS:
                 # the edge is refusing us: stop everything to that family for a while rather than keep hitting it
                 cooldowns += 1
                 with _lock:

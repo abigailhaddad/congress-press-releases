@@ -1,0 +1,27 @@
+# Weekly: compare the current congress-legislators roster to registry/sites.csv (matched on bioguide id), cross-check against the
+# House Clerk and senate.gov member lists, mark departed members active=false (rows kept), probe added/changed sites, write
+# registry/changes/roster-<date>.md and open or update the ONE issue titled "Roster changes pending review".
+name: Roster diff
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 7 * * 1"
+concurrency: { group: roster, cancel-in-progress: false }
+permissions: { contents: write, issues: write }
+jobs:
+  roster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install -e ".[test]"
+      - run: python checks/run_checks.py && pytest -q
+      - name: Diff, apply, probe, report
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: congress-press roster-diff --apply --probe --issue
+      - run: python checks/run_checks.py
+      - run: |
+          git config user.name "press-releases-bot"; git config user.email "noreply@users.noreply.github.com"
+          git add registry registry/changes; git diff --cached --quiet || git commit -m "roster: $(date -u +%F)"; git pull --rebase; git push
