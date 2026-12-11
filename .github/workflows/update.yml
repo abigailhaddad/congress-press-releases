@@ -31,8 +31,9 @@ jobs:
         run: congress-press rebuild-state
       - name: Crawl
         env: { HF_TOKEN: "${{ secrets.HF_TOKEN }}" }
-        run: congress-press crawl --budget "${{ inputs.budget || 150 }}" ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
+        run: congress-press crawl --max-minutes 315 --budget "${{ inputs.budget || 150 }}" ${{ inputs.only && format('--only {0}', inputs.only) || '' }}
       - name: Commit state
+        if: always()
         run: |
           git config user.name "press-releases-bot"; git config user.email "noreply@users.noreply.github.com"
           git add state; git diff --cached --quiet || git commit -m "state: $(date -u +%F)"; git pull --rebase; git push

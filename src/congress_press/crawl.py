@@ -119,8 +119,13 @@ def save_seen(site_id, seen):
     (STATE / "seen" / f"{site_id}.txt").write_text("\n".join(sorted(seen)) + "\n")
 
 
+DEADLINE = None  # epoch seconds; set by run(max_minutes=...). Past it, sites stop at a resumable point instead of being killed mid-batch
 GLOBAL_SEEN: set = set()  # hashes of every URL already collected by ANY site (committees republish member releases)
 _gl = threading.Lock()
+
+
+def past_deadline():
+    return DEADLINE is not None and time.time() >= DEADLINE
 
 
 def crawl_site(reg, st, sink, budget, max_pages, today):
@@ -136,6 +141,8 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
             if url in visited:
                 return None, "loop_in_pagination"
             visited.add(url)
+            if past_deadline():
+                return url, "deadline"  # resume at this page next run
             r = http.get(url, timeout=30, retries=2)
             pages += 1; stats["listing_pages"] += 1
             if not r.ok:
@@ -164,6 +171,8 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
             for k, i in fresh:
                 if stats["new"] >= budget:
                     return url, "budget"  # resume at this page next time
+                if past_deadline():
+                    return url, "deadline"  # items already stored are in `seen`; the rest of this page is re-read next run
                 a = http.get(i["url"], timeout=30, retries=2)
                 if not a.ok:
                     stats["errors"] += 1; sink.err(sid, "article", i["url"], a.blocked_by or a.error or f"http_{a.status}"); continue
@@ -211,7 +220,7 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
     save_seen(sid, seen)
     stats["stop_reason"] = why
     # silent-site bookkeeping: consecutive runs with a readable listing that yielded no new item (see discover.silent_sites)
-    failed_read = why.startswith(("listing_error", "exception"))
+    failed_read = why.startswith(("listing_error", "exception", "deadline"))
     runs_since_new = 0 if stats["new"] > 0 else (st.get("runs_since_new") or 0) + (0 if failed_read else 1)
     new_state = dict(st, cursor=None if done else cursor, done=bool(done), earliest=stats["earliest"],
                      newest=stats["newest"], items_total=len(seen), last_run=now(), last_stop_reason=why,
@@ -219,7 +228,9 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
     return new_state, stats
 
 
-def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None, limit=None):
+def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None, limit=None, max_minutes=None):
+    global DEADLINE
+    DEADLINE = time.time() + max_minutes * 60 if max_minutes else None
     from .registry import is_active
     reg = [r for r in csv.DictReader(open(ROOT / "registry" / "sites.csv")) if r["status"] == "ok" and is_active(r)]  # departed members are not crawled
     if only:
@@ -230,11 +241,14 @@ def run(only=None, budget=150, max_pages=400, upload=True, workers=24, tag=None,
     state = load_state()
     for p in (STATE / "seen").glob("*.txt") if (STATE / "seen").exists() else []:
         GLOBAL_SEEN.update(p.read_text().split())
+    reg.sort(key=lambda r: (state.get(r["site_id"], {}).get("items_total") or 0, r["site_id"]))  # least-collected first, so a deadline never starves the same sites twice
     sink = Sink(upload, tag)
     today = date.today().isoformat()
     summary = {}
 
     def one(r):
+        if past_deadline():
+            return  # not started: state untouched, picked up next run
         ns, stats = crawl_site(r, state.get(r["site_id"], {}), sink, budget, max_pages, today)
         with _gl:
             state[r["site_id"]] = ns; summary[r["site_id"]] = stats

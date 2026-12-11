@@ -11,7 +11,7 @@ def main(argv=None):
     c.add_argument("--only", nargs="*"); c.add_argument("--budget", type=int, default=150, help="max new items per site per run")
     c.add_argument("--max-pages", type=int, default=400); c.add_argument("--workers", type=int, default=16)
     c.add_argument("--no-upload", action="store_true", help="write shards to cache/ instead of Hugging Face")
-    c.add_argument("--limit", type=int)
+    c.add_argument("--limit", type=int); c.add_argument("--max-minutes", type=float, default=None, help="stop starting new work after this long; finish and upload cleanly")
     sub.add_parser("reprobe", help="monthly: re-probe failed + changed sites, write registry/changes/<date>.md")
     r = sub.add_parser("roster-diff", help="weekly: compare the current roster to the registry (bioguide id), cross-check two official lists")
     r.add_argument("--apply", action="store_true", help="update registry/sites.csv (departed -> active=false, new/changed sites added)")
@@ -32,7 +32,7 @@ def main(argv=None):
     elif a.cmd == "discover":
         discover.main(workers=a.workers, only=a.only)
     else:
-        crawl.run(only=a.only, budget=a.budget, max_pages=a.max_pages, upload=not a.no_upload, workers=a.workers, limit=a.limit)
+        crawl.run(only=a.only, budget=a.budget, max_pages=a.max_pages, upload=not a.no_upload, workers=a.workers, limit=a.limit, max_minutes=a.max_minutes)
 
 
 if __name__ == "__main__":
