@@ -10,7 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
 import requests
-from . import http, extract as ex, registry as reg
+from . import http, extract as ex, registry as reg, overrides as ov
+
+OVERRIDES = ov.load()
 
 LEG = "https://unitedstates.github.io/congress-legislators/legislators-current.json"
 COM = "https://unitedstates.github.io/congress-legislators/committees-current.json"
@@ -76,6 +78,19 @@ def discover_one(row):
     base = row["homepage"]
     if not base:
         out["failure_reason"] = "no_website_in_roster"; return out
+    spec = OVERRIDES.get(row["site_id"])
+    if spec:  # a site the generic reader can't parse: its listing is configured, not searched for
+        r = http.get(spec["listing_url"], timeout=25, retries=1)
+        items = ov.items(spec, r.text, r.final_url) if r.ok else []
+        if len(items) >= 5 or len([i for i in items if i["date"]]) >= 3:
+            a0 = http.get(items[0]["url"], timeout=25, retries=1)
+            art = ex.parse_article(a0.text, items[0]["url"], items[0]["title"], items[0]["date"]) if a0.ok else {"body": "", "date": None}
+            if len(art["body"]) >= 100 and art["date"]:
+                out.update(listing_url=r.final_url, template="override", status="ok", first_page_items=len(items), failure_reason="",
+                           scope="press_release_listing")
+                return out
+        out["failure_reason"] = "override_listing_unreadable"
+        return out
     home = http.get(base, timeout=25, retries=1)
     reasons = []
     if not home.ok:
@@ -214,11 +229,12 @@ def reprobe(workers=6):
 
     def check_ok(r):
         res = http.get(r["listing_url"], timeout=25, retries=1)
-        items = ex.listing_items(res.text, res.final_url) if res.ok else []
+        sp = OVERRIDES.get(r["site_id"])
+        items = (ov.items(sp, res.text, res.final_url) if sp else ex.listing_items(res.text, res.final_url)) if res.ok else []
         live_newest[r["site_id"]] = max([i["date"] for i in items if i["date"]], default=None) if res.ok else None
         if not res.ok:
             live_newest.pop(r["site_id"], None)  # unreadable listing is not "live": excluded from silent-site detection
-        return r["site_id"], (len([i for i in items if i["date"]]) >= 3 or len(items) >= 5) and ex.detect_template(res.text) == r["template"], (res.blocked_by or res.error or res.status)
+        return r["site_id"], (len([i for i in items if i["date"]]) >= 3 or len(items) >= 5) and (sp is not None or ex.detect_template(res.text) == r["template"]), (res.blocked_by or res.error or res.status)
 
     ok_rows = [r for r in old.values() if r["status"] == "ok" and r["site_id"] in roster_now and reg.is_active(r)]
     with ThreadPoolExecutor(workers) as pool:

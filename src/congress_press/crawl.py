@@ -10,7 +10,9 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 import pyarrow as pa, pyarrow.parquet as pq
-from . import http, extract as ex
+from . import http, extract as ex, overrides as ov
+
+OVERRIDES = ov.load()  # site_id -> listing reader for the few sites the generic one can't parse (config/listing_overrides.csv)
 
 ROOT = Path(__file__).resolve().parents[2]
 STATE = ROOT / "state"
@@ -148,7 +150,8 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
             if not r.ok:
                 sink.err(sid, "listing", url, r.blocked_by or r.error or f"http_{r.status}")
                 return url, f"listing_error:{r.blocked_by or r.error or r.status}"
-            items = ex.listing_items(r.text, r.final_url)
+            spec = OVERRIDES.get(sid)
+            items = ov.items(spec, r.text, r.final_url) if spec else ex.listing_items(r.text, r.final_url)
             items = [i for i in items if i["date"]] or items
             if not items:
                 return None, "end_of_listing"
@@ -164,7 +167,7 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
             if not fresh:
                 if phase == "head":
                     return None, "caught_up"
-                nxt = ex.next_page_url(r.text, r.final_url, 0)
+                nxt = (ov.next_url(spec, r.final_url) if spec else ex.next_page_url(r.text, r.final_url, 0))
                 if nxt is None:
                     return None, "end_of_listing"
                 url = nxt; continue  # backfill: page entirely known -> skip ahead
@@ -194,7 +197,7 @@ def crawl_site(reg, st, sink, budget, max_pages, today):
                 sink.add(dict(url=ex.canonical_url(i["url"]), source_url=i["url"], title=art["title"] or i["title"], date=art["date"],
                               date_source=art["date_source"], body=art["body"], body_chars=len(art["body"]), site_id=sid,
                               member_or_committee=reg["name"], listing_url=reg["listing_url"], fetched_at=now(), **meta))
-            url = ex.next_page_url(r.text, r.final_url, 0)
+            url = (ov.next_url(spec, r.final_url) if spec else ex.next_page_url(r.text, r.final_url, 0))
             if url is None:
                 # no pager on the very first page read = a script-driven list or an unrecognised pager, not a short archive
                 return None, "no_pager_link_on_first_page" if pages == 1 and start_url == reg["listing_url"] else "end_of_listing"

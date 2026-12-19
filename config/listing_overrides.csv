@@ -1,0 +1,3 @@
+site_id,listing_url,container,title,link,date,pager,note
+T000250,https://www.thune.senate.gov/news/press-releases/,a.news-item,h3,,time,?e-page-b9709a3={n},"Elementor cards: the whole card is the link; the date has no year (Dec 18), so the article page supplies it"
+J000294,https://jeffries.house.gov/category/press-release/,"article:has(time)",h1,"a[href*=""/20""]",time,page/{n}/,"The 'Read More' link sits where the generic reader sees page furniture; the title is an h1 beside it; the date is 'December 19th, 2026'"
